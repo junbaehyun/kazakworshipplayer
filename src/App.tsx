@@ -153,7 +153,7 @@ export function App() {
   const [showKeyFilter, setShowKeyFilter] = useState<boolean>(() => {
     return localStorage.getItem(SHOW_KEY_FILTER_KEY) === 'true';
   });
-  const hasAutoLoadedRef = useRef(false);
+  const startupPlaylistRef = useRef<string[] | null>(playlistIds);
 
   const isAdmin = useMemo(() => isAdminSession(session), [session]);
   const isAuthenticated = Boolean(session || localUserEmail);
@@ -480,10 +480,16 @@ export function App() {
   }, [playlistSongs, t.myPlaylistTitle]);
 
   useEffect(() => {
-    if (hasAutoLoadedRef.current || libraryQueue.length === 0 || player.currentSong) return;
-    hasAutoLoadedRef.current = true;
-    void player.playSong(libraryQueue[0]);
-  }, [libraryQueue, player]);
+    // Wait for saved favorites to load, but cancel if the user edits the list or plays a song.
+    if (startupPlaylistRef.current !== playlistIds || player.currentSong || !playlistIds.length) {
+      startupPlaylistRef.current = null;
+      return;
+    }
+    const favorite = playlistSongs.find((song) => song.audio_url?.trim());
+    if (!favorite) return;
+    startupPlaylistRef.current = null;
+    void player.playSong(favorite);
+  }, [playlistIds, playlistSongs, player.currentSong, player.playSong]);
 
   const handleToggleOffline = useCallback(
     async (song: Song) => {
