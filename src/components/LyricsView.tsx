@@ -1,5 +1,5 @@
 import { useSongText } from '../hooks/useSongText';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Bookmark,
@@ -173,7 +173,9 @@ export function LyricsView({
 }: LyricsViewProps) {
   const [fontStep, setFontStep] = useState<0 | 1 | 2 | 3>(1);
   const [copied, setCopied] = useState(false);
-  const [showChords, setShowChords] = useState(true);
+  const [translationChords, setTranslationChords] = useState(true);
+  const [compactChords, setCompactChords] = useState(false);
+  const [manualSize, setManualSize] = useState<number | null>(null);
   const [transpose, setTranspose] = useState(0);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState<AutoScrollSpeed>(0);
   const [version, setVersion] = useState<'standard' | 'kaynar'>(
@@ -203,6 +205,7 @@ export function LyricsView({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
+    setManualSize(null);
     setVersion(kaynarSong ? defaultVersion : 'standard');
     setTranspose(0);
     setSelectedWord(null);
@@ -235,7 +238,49 @@ export function LyricsView({
   }, [activeVersion, kaynarSections, kaynarSong, lyrics]);
   const showRussianKoTools = lang === 'ko' && isRussian && activeVersion === 'standard';
   const showWordStudyTools = lang === 'ko' && hasStudyCyrillic;
+  const compact = activeVersion === 'standard' && !(showRussianKoTools && (showKoReading || showKoTranslation));
+  const showChords = compact ? compactChords : translationChords;
+  const setShowChords = compact ? setCompactChords : setTranslationChords;
   const cacheKey = songId || title;
+
+  // Measure the rendered lines, including wrapping and transposed chords. Keep long songs scrollable.
+  useLayoutEffect(() => {
+    const pane = scrollContainerRef.current;
+    if (!pane || !compact || !stanzas.length) return;
+    const fit = () => {
+      if (!pane.clientHeight) return;
+      if (manualSize !== null) {
+        pane.style.fontSize = manualSize + 'px';
+        return;
+      }
+      // Search in half-pixel steps between 14 and 24 px.
+      let low = 28;
+      let high = 48;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        pane.style.fontSize = mid / 2 + 'px';
+        if (pane.scrollHeight <= pane.clientHeight && pane.scrollWidth <= pane.clientWidth) low = mid;
+        else high = mid - 1;
+      }
+      pane.style.fontSize = low / 2 + 'px';
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    return () => {
+      observer.disconnect();
+      pane.style.removeProperty('font-size');
+    };
+  }, [compact, manualSize, stanzas, showChords, transpose, songKey, kaynarSong, lang, studyMode]);
+
+  const changeFont = (direction: -1 | 1) => {
+    if (compact) {
+      const size = parseFloat(scrollContainerRef.current?.style.fontSize || '18');
+      setManualSize(Math.max(13, Math.min(30, size + direction * 2)));
+    } else {
+      setFontStep(step => Math.max(0, Math.min(3, step + direction)) as 0 | 1 | 2 | 3);
+    }
+  };
 
   const savedVocabSet = useMemo(
     () => new Set(savedVocab.map((v) => `${v.sourceLang ?? 'ru'}:${v.normalized}`)),
@@ -414,9 +459,11 @@ export function LyricsView({
     if (autoScrollSpeed > 0 || !isPlaying || activeIndex < 0 || totalBlocks <= 1) return;
     if (Date.now() - lastManualScrollRef.current < 3000) return;
 
+    const pane = scrollContainerRef.current;
+    if (compact && pane && pane.scrollHeight <= pane.clientHeight) return;
     const el = stanzaRefs.current[activeIndex];
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [activeIndex, autoScrollSpeed, isPlaying, totalBlocks]);
+  }, [activeIndex, autoScrollSpeed, isPlaying, totalBlocks, compact]);
 
   // Hands-free Teleprompter Auto-Scroll (for live worship / guitar playing without MP3)
   useEffect(() => {
@@ -570,8 +617,8 @@ export function LyricsView({
           )}
           <button
             type="button"
-            onClick={() => setFontStep((s) => (s > 0 ? ((s - 1) as 0 | 1 | 2 | 3) : 0))}
-            disabled={fontStep === 0}
+            onClick={() => changeFont(-1)}
+            disabled={compact ? manualSize === 13 : fontStep === 0}
             aria-label="Decrease lyrics font size"
             className="px-2 py-1 rounded-lg bg-[#F5F5F7] text-[11px] font-bold text-[#1D1D1F] disabled:opacity-35 active:scale-95 transition"
           >
@@ -579,8 +626,8 @@ export function LyricsView({
           </button>
           <button
             type="button"
-            onClick={() => setFontStep((s) => (s < 3 ? ((s + 1) as 0 | 1 | 2 | 3) : 3))}
-            disabled={fontStep === 3}
+            onClick={() => changeFont(1)}
+            disabled={compact ? manualSize === 30 : fontStep === 3}
             aria-label="Increase lyrics font size"
             className="px-2 py-1 rounded-lg bg-[#F5F5F7] text-[11px] font-bold text-[#1D1D1F] disabled:opacity-35 active:scale-95 transition"
           >
@@ -670,6 +717,12 @@ export function LyricsView({
       {/* Worship Reader Basic Chords, Key, Transpose & Hands-Free Auto-Scroll Bar */}
       <div className="flex items-center justify-between gap-1.5 px-3.5 py-2 border-b border-[#FA243C]/15 bg-[#FFF8F6] shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+          {compact && manualSize !== null && (
+            <button type="button" onClick={() => setManualSize(null)}
+              className="rounded-full bg-[#FA243C] text-white text-[11px] font-bold px-2.5 py-1">
+              {{ kk: 'Сыйғызу', ko: '화면 맞춤', en: 'Fit', ru: 'Уместить' }[lang]}
+            </button>
+          )}
           {activeHasChords && (
             <button
               type="button"
@@ -878,7 +931,9 @@ export function LyricsView({
         onTouchMove={() => {
           lastManualScrollRef.current = Date.now();
         }}
-        className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3"
+        className={compact
+          ? 'flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2 leading-[1.24] [overflow-wrap:anywhere]'
+          : 'flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3'}
       >
         {!text ? <Loader2 className="mx-auto my-10 animate-spin text-[#FA243C]" /> :
           activeVersion === 'kaynar' && kaynarSong ? (
@@ -1037,13 +1092,22 @@ export function LyricsView({
                     onSeek(targetTime);
                   }
                 }}
-                className={`w-full text-left rounded-2xl border overflow-hidden transition-all duration-300 ${
+                className={compact
+                  ? `relative border-l-2 pl-2 pr-0.5 transition-colors ${
+                      isActive ? 'border-[#FA243C] bg-[#FFF3F5]' :
+                      tagInfo?.isChorus ? 'border-[#FA243C]/50' : 'border-black/10'
+                    }`
+                  : `w-full text-left rounded-2xl border overflow-hidden transition-all duration-300 ${
                   isActive
                     ? 'border-[#FA243C]/35 bg-[#FFF8F6]/70 shadow-xs'
                     : 'border-black/[0.06] bg-white'
                 }`}
               >
-                {tagInfo && (
+                {compact && tagInfo ? (
+                  <span className={`block text-[10px] leading-[1.25] font-extrabold tracking-wide uppercase ${
+                    tagInfo.isChorus || isActive ? 'text-[#D11E35]' : 'text-[#6E6E73]'
+                  }`}>{tagInfo.label}</span>
+                ) : tagInfo && (
                   <div className="bg-[#F5F5F7]/80 px-3.5 py-1.5 border-b border-black/[0.04] flex items-center justify-between">
                     <span
                       className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
@@ -1056,7 +1120,7 @@ export function LyricsView({
                     </span>
                   </div>
                 )}
-                <div className="divide-y divide-black/[0.04]">
+                <div className={compact ? undefined : "divide-y divide-black/[0.04]"}>
                   {stanza.lines.map((line, lineIdx) => {
                     const lineHasChords = showChords && hasInlineChords(line);
                     const chordSegments = lineHasChords
@@ -1074,10 +1138,11 @@ export function LyricsView({
                         : null;
 
                     return (
-                      <div key={lineIdx} className="px-3.5 py-2.5 space-y-1">
+                      <div key={lineIdx} className={compact ? undefined : "px-3.5 py-2.5 space-y-1"}>
                         {tokenizedChordSegments ? (
                           <div
-                            className={`flex flex-wrap items-end leading-snug text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
+                            className={compact ? 'flex flex-wrap items-end [&>span]:max-w-full [&>span>span:first-child]:mb-0' :
+                              `flex flex-wrap items-end leading-snug text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
                           >
                             {tokenizedChordSegments.map((seg, sIdx) => (
                               <span
@@ -1097,7 +1162,8 @@ export function LyricsView({
                           </div>
                         ) : chordSegments ? (
                           <div
-                            className={`flex flex-wrap items-end leading-snug text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
+                            className={compact ? 'flex flex-wrap items-end [&>span]:max-w-full [&>span>span:first-child]:mb-0' :
+                              `flex flex-wrap items-end leading-snug text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
                           >
                             {chordSegments.map((seg, sIdx) => (
                               <span
@@ -1113,7 +1179,9 @@ export function LyricsView({
                           </div>
                         ) : (
                           <p
-                            className={`font-bold tracking-[-0.01em] text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
+                            className={compact
+                              ? `tracking-[-0.01em] ${tagInfo?.isChorus ? 'font-bold' : 'font-semibold'}`
+                              : `font-bold tracking-[-0.01em] text-[#1D1D1F] ${FONT_SIZE_CLASSES[fontStep]}`}
                           >
                             {tokenizedPlainPieces
                               ? renderInteractiveWordPieces(tokenizedPlainPieces, plainLine, studyLang)
