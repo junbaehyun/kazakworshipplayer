@@ -9,6 +9,7 @@ import {
   Heart,
   Loader2,
   Music,
+  NotebookPen,
   Search,
   Settings,
   Share2,
@@ -80,6 +81,64 @@ for (const [kaynarId, audioSongId] of Object.entries(BAKHYT_KAYNAR_AUDIO_MAP)) {
   }
 }
 const KAYNAR_AUDIO_IDS = new Set<string>(Object.values(BAKHYT_KAYNAR_AUDIO_MAP));
+
+const devLabels = {
+  kk: { mode: 'Әзірлеуші режимі', memo: 'Жазба', prompt: 'Нені жақсарту керек?', saved: 'Осы құрылғыда автоматты түрде сақталады', error: 'Осы құрылғыда сақтау мүмкін болмады', close: 'Жабу' },
+  ko: { mode: '개발자 모드', memo: '메모', prompt: '무엇을 개발해야 하나요?', saved: '이 기기에 자동 저장됩니다', error: '이 기기에 저장할 수 없습니다', close: '닫기' },
+  en: { mode: 'Dev Mode', memo: 'Memo', prompt: 'What should we build or fix?', saved: 'Autosaves on this device', error: 'Could not save on this device', close: 'Close' },
+  ru: { mode: 'Режим разработчика', memo: 'Заметки', prompt: 'Что нужно доработать?', saved: 'Автосохранение на этом устройстве', error: 'Не удалось сохранить на этом устройстве', close: 'Закрыть' },
+};
+
+function MemoButton({ lang, userId }: { lang: Language; userId: string }) {
+  const labels = devLabels[lang];
+  const key = `kwp_dev_memo_v1_${userId}`;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [failed, setFailed] = useState(false);
+
+  function openMemo() {
+    const field = editor.current;
+    if (!field) return;
+    if (!failed) field.value = localStorage.getItem(key) ?? '';
+    dialog.current?.showModal();
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.scrollTop = field.scrollHeight;
+  }
+
+  return (
+    <>
+      <button type="button" onClick={openMemo} aria-haspopup="dialog"
+        className="flex flex-col items-center justify-center gap-0.5 rounded-[22px] text-[#FA243C] active:bg-[#FA243C]/10">
+        <NotebookPen className="w-4 h-4" />
+        <span className="text-[10px] leading-none font-semibold">{labels.memo}</span>
+      </button>
+      <dialog ref={dialog} aria-label={labels.memo}
+        className="m-auto w-[calc(100%-32px)] max-w-[398px] rounded-3xl bg-white p-5 shadow-xl backdrop:bg-black/30">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-lg font-bold">{labels.memo}</h2>
+          <button type="button" className="text-[#FA243C] font-semibold p-1" onClick={() => dialog.current?.close()}>
+            {labels.close}
+          </button>
+        </div>
+        <textarea ref={editor} aria-label={labels.memo} placeholder={labels.prompt}
+          className="block w-full h-[40dvh] resize-none rounded-2xl bg-[#F5F5F7] p-3 text-base focus:outline-[#FA243C]"
+          onChange={(event) => {
+            try {
+              localStorage.setItem(key, event.currentTarget.value);
+              setFailed(false);
+            } catch {
+              setFailed(true);
+            }
+          }}
+        />
+        <p role="status" className={`mt-2 text-xs ${failed ? 'text-red-700' : 'text-[#6E6E73]'}`}>
+          {failed ? labels.error : labels.saved}
+        </p>
+      </dialog>
+    </>
+  );
+}
 
 export function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -157,6 +216,12 @@ export function App() {
   const startupPlaylistRef = useRef<string[] | null>(playlistIds);
 
   const isAdmin = useMemo(() => isAdminSession(session), [session]);
+  const devUserId = isAdmin && session?.user.email?.toLowerCase() === 'wnsqo35@gmail.com'
+    ? session.user.id : null;
+  const [devEnabled, setDevEnabled] = useState(() => localStorage.getItem('kwp_dev_mode_v1') === 'true');
+  const [devSaveFailed, setDevSaveFailed] = useState(false);
+  const showMemo = Boolean(devUserId && devEnabled);
+  const showBottomNav = showKaynarTab || showMemo;
   const isAuthenticated = Boolean(session || localUserEmail);
   const isAuthenticatedRef = useRef(isAuthenticated);
   isAuthenticatedRef.current = isAuthenticated;
@@ -1271,7 +1336,7 @@ export function App() {
           isOffline={player.currentSong ? offlineIds.includes(player.currentSong.id) : false}
           isShuffle={player.isShuffle}
           hasSongs={libraryQueue.length > 0}
-          hasBottomNav={showKaynarTab}
+          hasBottomNav={showBottomNav}
           currentTime={player.currentTime}
           duration={player.duration}
           t={t}
@@ -1290,15 +1355,16 @@ export function App() {
           onToggleShuffle={player.toggleShuffle}
         />
 
-        {/* Bottom Mobile Tab Bar (Shown only when Бақыт қайнар menu is enabled in Settings) */}
-        {showKaynarTab && (
-          <nav className="fixed bottom-[calc(10px+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[406px] h-[54px] rounded-[27px] liquid-glass z-30 grid grid-cols-2 p-1 gap-1">
+        {/* Bottom Mobile Tab Bar */}
+        {showBottomNav && (
+          <nav className="fixed bottom-[calc(10px+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[406px] h-[54px] rounded-[27px] liquid-glass z-30 grid grid-flow-col auto-cols-fr p-1 gap-1">
             {(
               [
                 { id: 'listen', icon: Music, label: t.tabListen },
                 { id: 'kaynar', icon: BookOpen, label: t.tabKaynar },
               ] as const
             ).map(({ id, icon: Icon, label }) => {
+              if (id === 'kaynar' && !showKaynarTab) return null;
               const active = tab === id;
               return (
                 <button
@@ -1320,6 +1386,7 @@ export function App() {
                 </button>
               );
             })}
+            {showMemo && devUserId && <MemoButton key={devUserId} userId={devUserId} lang={lang} />}
           </nav>
         )}
 
@@ -1470,6 +1537,27 @@ export function App() {
                   </button>
                 </div>
                 <div className="flex-1 overflow-y-auto px-4 py-4 pb-24">
+                  {devUserId && (
+                    <div className="mb-4 rounded-2xl bg-[#F5F5F7] px-4 py-3">
+                      <button type="button" role="switch" aria-checked={devEnabled}
+                        className="flex w-full items-center justify-between text-sm font-semibold"
+                        onClick={() => {
+                          try {
+                            localStorage.setItem('kwp_dev_mode_v1', String(!devEnabled));
+                            setDevEnabled(!devEnabled);
+                            setDevSaveFailed(false);
+                          } catch {
+                            setDevSaveFailed(true);
+                          }
+                        }}>
+                        {devLabels[lang].mode}
+                        <span aria-hidden="true" className={`w-11 h-6 rounded-full p-0.5 ${devEnabled ? 'bg-[#FA243C]' : 'bg-[#C7C7CC]'}`}>
+                          <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${devEnabled ? 'translate-x-5' : ''}`} />
+                        </span>
+                      </button>
+                      {devSaveFailed && <p role="alert" className="text-xs text-red-700">{devLabels[lang].error}</p>}
+                    </div>
+                  )}
                   <Suspense fallback={null}>
                     <SettingsAdminView
                       t={t}
