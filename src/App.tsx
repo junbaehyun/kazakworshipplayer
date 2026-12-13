@@ -115,7 +115,8 @@ export function App() {
   });
   const [offlineIds, setOfflineIds] = useState<string[]>([]);
   const [offlineBytes, setOfflineBytes] = useState<number>(0);
-  const [savingOfflineId, setSavingOfflineId] = useState<string | null>(null);
+  const offlineSaves = useRef(new Map<string, Promise<void>>());
+  const [savingOfflineIds, setSavingOfflineIds] = useState(new Set<string>());
   const [batchOfflineProgress, setBatchOfflineProgress] = useState<{
     current: number;
     total: number;
@@ -231,7 +232,30 @@ export function App() {
     );
   }, []);
 
+  const offlineIdSet = useMemo(() => new Set(offlineIds), [offlineIds]);
+  const playlistIdSet = useMemo(() => new Set(playlistIds), [playlistIds]);
+  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
+
+  const saveOffline = useCallback((song: Song) => {
+    if (!song.audio_url?.trim() || offlineIdSet.has(song.id)) return;
+    const pending = offlineSaves.current;
+    const existing = pending.get(song.id);
+    if (existing) return existing;
+
+    const save = fetchAndCacheAudioBlob(song)
+      .then(refreshOfflineStats)
+      .catch((err) => console.error('Failed to save offline:', song.id, err))
+      .finally(() => {
+        pending.delete(song.id);
+        setSavingOfflineIds(new Set(pending.keys()));
+      });
+    pending.set(song.id, save);
+    setSavingOfflineIds(new Set(pending.keys()));
+    return save;
+  }, [offlineIdSet, refreshOfflineStats]);
+
   const handleTogglePlaylist = useCallback((song: Song) => {
+    if (!playlistIdSet.has(song.id)) void saveOffline(song);
     setPlaylistIds((prev) => {
       const next = prev.includes(song.id)
         ? prev.filter((id) => id !== song.id)
@@ -243,9 +267,10 @@ export function App() {
       }
       return next;
     });
-  }, []);
+  }, [playlistIdSet, saveOffline]);
 
   const handleToggleLike = useCallback((song: Song) => {
+    if (!likedIdSet.has(song.id)) void saveOffline(song);
     setLikedIds((prev) => {
       const next = prev.includes(song.id)
         ? prev.filter((id) => id !== song.id)
@@ -257,11 +282,7 @@ export function App() {
       }
       return next;
     });
-  }, []);
-
-  const offlineIdSet = useMemo(() => new Set(offlineIds), [offlineIds]);
-  const playlistIdSet = useMemo(() => new Set(playlistIds), [playlistIds]);
-  const likedIdSet = useMemo(() => new Set(likedIds), [likedIds]);
+  }, [likedIdSet, saveOffline]);
 
   const publishedSongs = useMemo(
     () => songs.filter((s) => s.status === 'published' && s.is_active),
@@ -499,17 +520,9 @@ export function App() {
         return;
       }
 
-      setSavingOfflineId(song.id);
-      try {
-        await fetchAndCacheAudioBlob(song);
-        await refreshOfflineStats();
-      } catch (err) {
-        console.error('Failed to save offline:', err);
-      } finally {
-        setSavingOfflineId(null);
-      }
+      await saveOffline(song);
     },
-    [offlineIdSet, refreshOfflineStats]
+    [offlineIdSet, refreshOfflineStats, saveOffline]
   );
 
   const handleRowPlay = useCallback(
@@ -549,16 +562,9 @@ export function App() {
         if (cancelBatchOfflineRef.current) break;
         const item = missing[i];
         setBatchOfflineProgress({ current: i + 1, total: missing.length });
-        setSavingOfflineId(item.id);
-        try {
-          await fetchAndCacheAudioBlob(item);
-          await refreshOfflineStats();
-        } catch (err) {
-          console.warn('Batch offline skip track:', item.id, err);
-        }
+        await saveOffline(item);
       }
     } finally {
-      setSavingOfflineId(null);
       setBatchOfflineProgress(null);
       cancelBatchOfflineRef.current = false;
     }
@@ -915,7 +921,7 @@ export function App() {
                           isCurrent={player.currentSong?.id === s.id}
                           isPlaying={player.isPlaying}
                           isOffline={offlineIdSet.has(s.id)}
-                          isSavingOffline={savingOfflineId === s.id}
+                          isSavingOffline={savingOfflineIds.has(s.id)}
                           isInPlaylist={playlistIdSet.has(s.id)}
                           isKaynar={listenFilter === 'all' && KAYNAR_AUDIO_IDS.has(s.id)}
                           showKeyBadge={showKeyFilter}
@@ -977,7 +983,7 @@ export function App() {
                     isCurrent={player.currentSong?.id === s.id}
                     isPlaying={player.isPlaying}
                     isOffline={offlineIdSet.has(s.id)}
-                    isSavingOffline={savingOfflineId === s.id}
+                    isSavingOffline={savingOfflineIds.has(s.id)}
                     isInPlaylist={playlistIdSet.has(s.id)}
                     showKeyBadge={showKeyFilter}
                     t={t}
@@ -1164,7 +1170,7 @@ export function App() {
                         isCurrent={player.currentSong?.id === s.id}
                         isPlaying={player.isPlaying}
                         isOffline={offlineIds.includes(s.id)}
-                        isSavingOffline={savingOfflineId === s.id}
+                        isSavingOffline={savingOfflineIds.has(s.id)}
                         isInPlaylist={true}
                         showKeyBadge={showKeyFilter}
                         t={t}
@@ -1202,7 +1208,7 @@ export function App() {
                         isCurrent={player.currentSong?.id === s.id}
                         isPlaying={player.isPlaying}
                         isOffline={true}
-                        isSavingOffline={savingOfflineId === s.id}
+                        isSavingOffline={savingOfflineIds.has(s.id)}
                         isInPlaylist={playlistIds.includes(s.id)}
                         showKeyBadge={showKeyFilter}
                         t={t}
@@ -1417,7 +1423,7 @@ export function App() {
               isPlaying={player.isPlaying}
               isOffline={offlineIdSet.has(player.currentSong.id)}
               isLiked={likedIdSet.has(player.currentSong.id)}
-              isSavingOffline={savingOfflineId === player.currentSong.id}
+              isSavingOffline={savingOfflineIds.has(player.currentSong.id)}
               currentTime={player.currentTime}
               duration={player.duration}
               repeatMode={player.repeatMode}
