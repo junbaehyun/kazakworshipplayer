@@ -1,3 +1,4 @@
+import { useSongText } from '../hooks/useSongText';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
@@ -48,7 +49,7 @@ interface Stanza {
 interface LyricsViewProps {
   songId?: string;
   songLang?: Language;
-  lyrics: string;
+  lyrics?: string | null;
   songKey?: string | null;
   capo?: number | null;
   kaynarSong?: KaynarSong | null;
@@ -144,7 +145,7 @@ function formatSectionTag(tag: string, lang: Language): { label: string; isChoru
 export function LyricsView({
   songId,
   songLang,
-  lyrics,
+  lyrics: inline,
   songKey = null,
   capo = null,
   kaynarSong = null,
@@ -216,8 +217,10 @@ export function LyricsView({
 
   const activeVersion = kaynarSong ? version : 'standard';
 
+  const text = useSongText(songId, activeVersion === 'kaynar' ? kaynarSong?.id : undefined, inline);
+  const lyrics = text?.lyrics ?? '';
   const stanzas = useMemo(() => parseStanzas(lyrics), [lyrics]);
-  const kaynarSections = useMemo(() => kaynarSong?.sections ?? [], [kaynarSong]);
+  const kaynarSections = useMemo(() => text?.sections ?? [], [text?.sections]);
   const isRussian = useMemo(
     () => isRussianLyrics(songLang, songId, lyrics),
     [songLang, songId, lyrics]
@@ -436,7 +439,7 @@ export function LyricsView({
 
   const copyableText = useMemo(() => {
     if (activeVersion === 'kaynar' && kaynarSong) {
-      return kaynarSong.sections
+      return kaynarSections
         .map((sec) => {
           const header = sec.label[lang === 'ko' ? 'ko' : 'kk'] || sec.label.kk || '';
           const body = sec.lines
@@ -467,7 +470,7 @@ export function LyricsView({
       })
       .join('\n\n')
       .trim();
-  }, [activeVersion, kaynarSong, lang, ruTranslations, showChords, showKoTranslation, showRussianKoTools, stanzas]);
+  }, [activeVersion, kaynarSong, kaynarSections, lang, ruTranslations, showChords, showKoTranslation, showRussianKoTools, stanzas]);
 
   const handleCopy = async () => {
     if (!copyableText) return;
@@ -877,7 +880,8 @@ export function LyricsView({
         }}
         className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-3"
       >
-        {activeVersion === 'kaynar' && kaynarSong ? (
+        {!text ? <Loader2 className="mx-auto my-10 animate-spin text-[#FA243C]" /> :
+          activeVersion === 'kaynar' && kaynarSong ? (
           kaynarSections.length === 0 ? (
             <p className="text-sm font-medium text-[#86868B] text-center py-10">—</p>
           ) : (

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   ArrowLeft,
@@ -43,20 +43,20 @@ const UploadView = lazy(() => import('./components/UploadView').then((m) => ({ d
 import {
   BAKHYT_KAYNAR_AUDIO_MAP,
   bakhytKaynarSongs,
-  type KaynarSong,
-} from './data/bakhytKaynarSongs';
+} from 'virtual:catalog';
+import { readAsset, readStart, saveStart } from './lib/catalog';
+import { useLyricSearch } from './hooks/useSongText';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useWakeLock } from './hooks/useWakeLock';
 import { translations } from './i18n/translations';
 import {
   clearAllOfflineBlobs,
-  ensureExtraSongsLoaded,
   getWeeklyChartInfo,
   listOfflineIds,
   removeOfflineBlob,
   resetWeeklyChartPlays,
 } from './lib/localDb';
-import { fetchAndCacheAudioBlob, fetchSongs, getAdminSession, isAdminSession, supabase } from './lib/supabase';
+import { fetchAndCacheAudioBlob, fetchSongs, loadLyrics, getAdminSession, isAdminSession, supabase } from './lib/supabase';
 import type { Language, Song, TabId } from './types';
 
 const LANGS: Language[] = ['kk', 'ko', 'en', 'ru'];
@@ -68,15 +68,16 @@ const SHOW_KEY_FILTER_KEY = 'kwp_show_key_filter';
 type ListenFilter = 'all' | 'playlist' | 'kk' | 'ru' | 'kaynar';
 const GUITAR_KEYS = ['all', 'C', 'D', 'Dm', 'E', 'Em', 'F', 'G', 'A', 'Am', 'Bm', 'Bb'] as const;
 
-const PAGE_SIZE = 80;
+const PAGE_SIZE = 30;
 
+type KaynarSong = (typeof bakhytKaynarSongs)[number];
 const KAYNAR_BY_ID = new Map<string, KaynarSong>(bakhytKaynarSongs.map((s) => [s.id, s]));
 const KAYNAR_SONG_BY_AUDIO_ID = new Map<string, KaynarSong>();
 for (const [kaynarId, audioSongId] of Object.entries(BAKHYT_KAYNAR_AUDIO_MAP)) {
   const kSong = KAYNAR_BY_ID.get(kaynarId);
   if (!kSong) continue;
   const existing = KAYNAR_SONG_BY_AUDIO_ID.get(audioSongId);
-  if (!existing || (kSong.sections?.length ?? 0) > (existing.sections?.length ?? 0)) {
+  if (!existing || kSong.sectionCount > existing.sectionCount) {
     KAYNAR_SONG_BY_AUDIO_ID.set(audioSongId, kSong);
   }
 }
@@ -147,7 +148,9 @@ export function App() {
   });
   const [tab, setTab] = useState<TabId>('listen');
   const [search, setSearch] = useState('');
-  const [songs, setSongs] = useState<Song[]>([]);
+  const [startup] = useState(readStart);
+  const [songs, setSongs] = useState<Song[]>(startup.songs);
+  const [catalogReady, setCatalogReady] = useState(false);
   const [playlistIds, setPlaylistIds] = useState<string[]>(() => {
     try {
       const rawPl = localStorage.getItem(PLAYLIST_KEY);
@@ -172,7 +175,7 @@ export function App() {
       return [];
     }
   });
-  const [offlineIds, setOfflineIds] = useState<string[]>([]);
+  const [offlineIds, setOfflineIds] = useState<string[]>(startup.ids);
   const [offlineBytes, setOfflineBytes] = useState<number>(0);
   const offlineSaves = useRef(new Map<string, Promise<void>>());
   const [savingOfflineIds, setSavingOfflineIds] = useState(new Set<string>());
@@ -256,9 +259,15 @@ export function App() {
     setOfflineBytes(totalBytes);
   }, []);
 
+  const lastCatalog = useRef(songs);
+  useEffect(() => { lastCatalog.current = songs; }, [songs]);
+  const refreshId = useRef(0);
   const refreshSongs = useCallback(async () => {
-    const { songs: loaded } = await fetchSongs(isAdmin);
-    setSongs(loaded);
+    const id = ++refreshId.current;
+    await fetchSongs(isAdmin, loaded => {
+      if (id === refreshId.current) startTransition(() => setSongs(loaded));
+    }, lastCatalog.current);
+    if (id === refreshId.current) startTransition(() => setCatalogReady(true));
   }, [isAdmin]);
 
   useEffect(() => {
@@ -272,13 +281,18 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshSongs().then(() => {
-      void ensureExtraSongsLoaded().then((extra) => {
-        if (extra.length > 0) void refreshSongs();
-      });
-    });
-    void refreshOfflineStats();
-  }, [refreshSongs, refreshOfflineStats]);
+    const timer = window.setTimeout(() => void refreshSongs(), 0);
+    window.addEventListener('online', refreshSongs);
+    return () => {
+      refreshId.current++;
+      window.clearTimeout(timer);
+      window.removeEventListener('online', refreshSongs);
+    };
+  }, [refreshSongs]);
+
+  useEffect(() => {
+    void refreshOfflineStats().catch(() => {});
+  }, [refreshOfflineStats]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -308,7 +322,12 @@ export function App() {
     if (existing) return existing;
 
     const save = fetchAndCacheAudioBlob(song)
-      .then(refreshOfflineStats)
+      .then(async () => {
+        await refreshOfflineStats();
+        const kaynar = KAYNAR_SONG_BY_AUDIO_ID.get(song.id);
+        if (kaynar) void readAsset('kaynar/' + kaynar.id).catch(() => {});
+        await loadLyrics(song.id, song.lyrics).catch(() => {});
+      })
       .catch((err) => console.error('Failed to save offline:', song.id, err))
       .finally(() => {
         pending.delete(song.id);
@@ -364,8 +383,16 @@ export function App() {
     [publishedSongs]
   );
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => saveStart(topChartSongs, playlistIds, offlineIds), 100);
+    return () => window.clearTimeout(timer);
+  }, [topChartSongs, playlistIds, offlineIds]);
+
+  const lyricMatches = useLyricSearch(search);
+  const searching = Boolean(search.trim());
   const searchTextById = useMemo(() => {
     const map = new Map<string, string>();
+    if (!searching) return map;
     for (const s of topChartSongs) {
       const kSong = KAYNAR_SONG_BY_AUDIO_ID.get(s.id);
       const kaynarPart = kSong
@@ -375,13 +402,13 @@ export function App() {
       map.set(s.id, `${s.title} ${s.artist} ${cleanLyrics}${kaynarPart}`.toLowerCase());
     }
     return map;
-  }, [topChartSongs]);
+  }, [topChartSongs, searching]);
 
   const filteredSongs = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return topChartSongs;
-    return topChartSongs.filter((s) => (searchTextById.get(s.id) ?? '').includes(q));
-  }, [topChartSongs, searchTextById, search]);
+    return topChartSongs.filter((s) => lyricMatches?.has(s.id) || (searchTextById.get(s.id) ?? '').includes(q));
+  }, [topChartSongs, searchTextById, search, lyricMatches]);
 
   const listenSongs = useMemo(() => {
     let base: Song[];
@@ -391,11 +418,16 @@ export function App() {
       const q = search.trim().toLowerCase();
       base = !q
         ? playlistSongs
-        : playlistSongs.filter((s) => (searchTextById.get(s.id) ?? s.title.toLowerCase()).includes(q));
+        : playlistSongs.filter((s) => lyricMatches?.has(s.id) || (searchTextById.get(s.id) ?? s.title.toLowerCase()).includes(q));
     } else if (listenFilter === 'kk') {
       base = filteredSongs.filter((s) => !(s.lang === 'ru' || s.id.startsWith('song-ru-')));
     } else if (listenFilter === 'ru') {
       base = filteredSongs.filter((s) => s.lang === 'ru' || s.id.startsWith('song-ru-'));
+    } else if (!search.trim() && (playlistIds.length || offlineIds.length)) {
+      const byId = new Map(filteredSongs.map(song => [song.id, song]));
+      const saved = new Set([...playlistIds, ...offlineIds]);
+      const first = Array.from(saved, id => byId.get(id)).filter((s): s is Song => Boolean(s));
+      base = [...first, ...filteredSongs.filter(s => !saved.has(s.id))];
     } else {
       base = filteredSongs;
     }
@@ -407,7 +439,7 @@ export function App() {
       });
     }
     return base;
-  }, [filteredSongs, listenFilter, playlistSongs, search, searchTextById, selectedKey]);
+  }, [filteredSongs, listenFilter, playlistSongs, search, searchTextById, selectedKey, lyricMatches, playlistIds, offlineIds]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -418,11 +450,7 @@ export function App() {
     [listenSongs, visibleCount]
   );
 
-  const chartFilteredSongs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return topChartSongs;
-    return topChartSongs.filter((s) => (searchTextById.get(s.id) ?? '').includes(q));
-  }, [topChartSongs, searchTextById, search]);
+  const chartFilteredSongs = filteredSongs;
 
   const visibleChartSongs = useMemo(
     () => chartFilteredSongs.slice(0, visibleCount),
@@ -538,10 +566,11 @@ export function App() {
 
   const handleShareSetlistLyrics = useCallback(async () => {
     if (playlistSongs.length === 0) return;
+    const bodies = await Promise.all(playlistSongs.map(s => loadLyrics(s.id, s.lyrics).catch(() => '')));
     const text = playlistSongs
       .map((s, idx) => {
         const keyStr = s.song_key ? ` [Key: ${s.song_key}]` : '';
-        const cleanBody = (s.lyrics || '').replace(/\[([A-GH][^\]]*)\]/g, '');
+        const cleanBody = bodies[idx].replace(/\[([A-GH][^\]]*)\]/g, '');
         return `${idx + 1}. ${s.title}${keyStr}\n${cleanBody}`;
       })
       .join('\n\n────────────────────\n\n');
@@ -573,9 +602,10 @@ export function App() {
     }
     const favorite = playlistSongs.find((song) => song.audio_url?.trim());
     if (!favorite) return;
+    if (!catalogReady && favorite.id !== playlistIds[0]) return;
     startupPlaylistRef.current = null;
     void player.playSong(favorite);
-  }, [playlistIds, playlistSongs, player.currentSong, player.playSong]);
+  }, [catalogReady, playlistIds, playlistSongs, player.currentSong, player.playSong]);
 
   const handleToggleOffline = useCallback(
     async (song: Song) => {
@@ -1420,7 +1450,7 @@ export function App() {
                 <LyricsView
                   songId={readerSong.id}
                   songLang={readerSong.lang}
-                  lyrics={readerSong.lyrics ?? ''}
+                  lyrics={readerSong.lyrics}
                   songKey={readerSong.song_key ?? readerKaynar?.songKey ?? null}
                   capo={readerSong.capo ?? readerKaynar?.capo ?? null}
                   kaynarSong={readerKaynar}

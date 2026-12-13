@@ -30,7 +30,8 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  // Versioned catalog files have their own cache-first loader.
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/catalog/')) return;
 
   // Network-first for app shell & assets so updates apply immediately while keeping offline fallback
   event.respondWith(

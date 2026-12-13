@@ -11,6 +11,7 @@ import {
   signInWithGoogle,
   signOutAdmin,
 } from '../lib/supabase';
+import { useSongText } from '../hooks/useSongText';
 import { getWeeklyChartInfo } from '../lib/localDb';
 import type { Song, SongReport } from '../types';
 
@@ -550,11 +551,7 @@ export function SettingsAdminView({
                       </div>
                     </div>
 
-                    {s.lyrics && (
-                      <p className="text-[11px] text-[#515154] line-clamp-2 bg-[#F5F5F7] rounded-lg px-2.5 py-1.5">
-                        {s.lyrics}
-                      </p>
-                    )}
+                    <PendingLyrics song={s} />
 
                     <div className="flex items-center gap-1.5">
                       {s.audio_url && onPreviewSong && (
@@ -686,4 +683,13 @@ export function SettingsAdminView({
       </div>
     </div>
   );
+}
+
+function PendingLyrics({ song }: { song: Song }) {
+  const text = useSongText(song.id, undefined, song.lyrics);
+  return text?.lyrics ? (
+    <p className="text-[11px] text-[#515154] line-clamp-2 bg-[#F5F5F7] rounded-lg px-2.5 py-1.5">
+      {text.lyrics}
+    </p>
+  ) : null;
 }

@@ -1,4 +1,5 @@
-import defaultSongsData from '../data/defaultSongs.json';
+import { firstSongs } from 'virtual:catalog';
+import { readAsset, readStart } from './catalog';
 import type { Song, SongReport } from '../types';
 
 const DB_NAME = 'kwp_offline_db';
@@ -14,6 +15,7 @@ const REPORTS_KEY = 'kwp_local_reports_v1';
 interface OfflineBlobRecord {
   id: string;
   blob: Blob;
+  lyrics?: string;
   size: number;
   savedAt: number;
 }
@@ -47,16 +49,35 @@ export async function saveOfflineBlob(songId: string, blob: Blob): Promise<void>
   });
 }
 
-export async function getOfflineBlob(songId: string): Promise<Blob | null> {
+export async function getOfflineRecord(songId: string): Promise<OfflineBlobRecord | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(BLOB_STORE, 'readonly');
     const req = tx.objectStore(BLOB_STORE).get(songId);
     req.onsuccess = () => {
       const record = req.result as OfflineBlobRecord | undefined;
-      resolve(record ? record.blob : null);
+      resolve(record ?? null);
     };
     req.onerror = () => reject(req.error);
+  });
+}
+
+export async function getOfflineBlob(songId: string): Promise<Blob | null> {
+  return (await getOfflineRecord(songId))?.blob ?? null;
+}
+
+// Keep cloud lyrics with their audio so removing the download clears both.
+export async function saveOfflineLyrics(songId: string, lyrics: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(BLOB_STORE, 'readwrite');
+    const store = tx.objectStore(BLOB_STORE);
+    const request = store.get(songId);
+    request.onsuccess = () => {
+      if (request.result) store.put({ ...request.result, lyrics });
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
   });
 }
 
@@ -135,30 +156,29 @@ export function createDemoToneWavBlob(freqHz = 261.63, seconds = 6): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-const DEFAULT_LOCAL_SONGS: Song[] = defaultSongsData as Song[];
-let extraRuSongsCache: Song[] = [];
-let extraRuSongsPromise: Promise<Song[]> | null = null;
+const catalogs = new Map<number, Song[]>();
+const loading = new Map<number, Promise<void>>();
 
-export async function ensureExtraSongsLoaded(): Promise<Song[]> {
-  if (extraRuSongsCache.length > 0) return extraRuSongsCache;
-  if (!extraRuSongsPromise) {
-    extraRuSongsPromise = import('../data/ruExtraSongs.json')
-      .then((mod) => {
-        extraRuSongsCache = (mod.default ?? mod) as Song[];
-        return extraRuSongsCache;
-      })
-      .catch((err) => {
-        console.warn('Failed to load extra Russian songs:', err);
-        return [];
-      });
+export function loadCatalog(index: number) {
+  if (catalogs.has(index)) return;
+  let request = loading.get(index);
+  if (!request) {
+    request = readAsset<Song[]>('songs-' + index)
+      .then(rows => { catalogs.set(index, rows); })
+      .finally(() => loading.delete(index));
+    loading.set(index, request);
   }
-  return extraRuSongsPromise;
+  return request;
 }
 
 function getBaseCatalog(): Song[] {
-  return extraRuSongsCache.length > 0
-    ? [...DEFAULT_LOCAL_SONGS, ...extraRuSongsCache]
-    : DEFAULT_LOCAL_SONGS;
+  const base = catalogs.get(0) ?? firstSongs;
+  const extra = catalogs.get(1) ?? [];
+  if (catalogs.size === 2) return [...base, ...extra];
+  // Retain saved tracks until their catalog has arrived, including when offline.
+  const byId = new Map(readStart().songs.filter(s => s.id.startsWith('song-')).map(s => [s.id, s]));
+  for (const song of [...base, ...extra]) byId.set(song.id, song);
+  return Array.from(byId.values());
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -256,7 +276,12 @@ export function saveLocalSongs(songs: Song[]): void {
     }
   }
 
-  const deletedIds = base.filter((s) => !nextIds.has(s.id)).map((s) => s.id);
+  // A play during startup must not discard counts or deletions from unloaded pages.
+  const deletedIds = readJson<string[]>(DELETED_IDS_KEY, []).filter(id => !baseById.has(id));
+  deletedIds.push(...base.filter(s => !nextIds.has(s.id)).map(s => s.id));
+  for (const [id, count] of Object.entries(readJson<Record<string, number>>(PLAY_COUNTS_KEY, {}))) {
+    if (!baseById.has(id) && !nextIds.has(id)) playCounts[id] = count;
+  }
 
   try {
     localStorage.setItem(PLAY_COUNTS_KEY, JSON.stringify(playCounts));

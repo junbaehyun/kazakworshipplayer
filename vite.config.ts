@@ -1,13 +1,19 @@
+import { catalogPlugin } from './catalogPlugin';
 import { Readable } from 'node:stream';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import searchLyricsHandler from './api/search-lyrics.js';
 import translateLyricsHandler from './api/translate-lyrics.js';
 
 function localApiProxyPlugin(): Plugin {
   return {
     name: 'local-api-proxy',
+    configurePreviewServer(server) {
+      server.middlewares.use('/api/search-lyrics', searchLyricsHandler);
+    },
     configureServer(server) {
+      server.middlewares.use('/api/search-lyrics', searchLyricsHandler);
       server.middlewares.use('/api/translate-lyrics', async (req, res) => {
         try {
           const chunks: Buffer[] = [];
@@ -63,7 +69,7 @@ function localApiProxyPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), localApiProxyPlugin()],
+  plugins: [catalogPlugin(), react(), tailwindcss(), localApiProxyPlugin()],
   build: {
     rollupOptions: {
       output: {

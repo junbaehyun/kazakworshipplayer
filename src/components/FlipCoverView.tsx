@@ -329,7 +329,9 @@ export function FlipCoverView({
           {song ? (
             <>
               <LyricsView
-                lyrics={song.lyrics ?? ''}
+                songId={song.id}
+                songLang={song.lang}
+                lyrics={song.lyrics}
                 songKey={song.song_key ?? kaynarSong?.songKey ?? null}
                 capo={song.capo ?? kaynarSong?.capo ?? null}
                 kaynarSong={kaynarSong}

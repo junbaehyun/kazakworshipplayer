@@ -1,10 +1,14 @@
+import { readStart, readAsset } from './catalog';
 import { createClient, type Session } from '@supabase/supabase-js';
 import type { ReportType, Song, SongReport } from '../types';
 import {
   createDemoToneWavBlob,
   getLocalReports,
   getLocalSongs,
+  loadCatalog,
   getOfflineBlob,
+  getOfflineRecord,
+  saveOfflineLyrics,
   saveLocalReports,
   saveLocalSongs,
   saveOfflineBlob,
@@ -59,40 +63,42 @@ export const supabase = isSupabaseConfigured
   ? createClient(SUPABASE_URL!, SUPABASE_KEY!)
   : null;
 
-export async function fetchSongs(includePending = false): Promise<{ songs: Song[]; usingLocalFallback: boolean }> {
-  const local = getLocalSongs();
-  const filteredLocal = includePending
-    ? local
-    : local.filter((s) => s.status === 'published' && s.is_active);
-
-  if (!supabase) {
-    return {
-      songs: filteredLocal,
-      usingLocalFallback: true,
-    };
+async function cloudCatalog(includePending: boolean): Promise<Song[]> {
+  if (!supabase) return [];
+  const rows: Song[] = [];
+  const size = 500;
+  for (;;) {
+    let query = supabase.from('kwp_songs')
+      .select('id,title,artist,is_unknown_author,permission_note,audio_url,storage_path,duration_seconds,song_key,lang,play_count,uploaded_by,status,is_active,created_at')
+      .order('created_at', { ascending: false }).order('id')
+      .range(rows.length, rows.length + size - 1);
+    if (!includePending) query = query.eq('is_active', true).eq('status', 'published');
+    const { data, error } = await query;
+    if (error) throw error;
+    rows.push(...data as Song[]);
+    if (data.length < size) return rows;
   }
+}
 
-  let query = supabase
-    .from('kwp_songs')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  if (!includePending) {
-    query = query.eq('is_active', true).eq('status', 'published');
+export async function fetchSongs(includePending: boolean, update: (songs: Song[]) => void, previous = readStart().songs) {
+  let cloud = previous.filter(s => isUuid(s.id) && s.status === 'published' && s.is_active);
+  function publish() {
+    const local = getLocalSongs();
+    const visible = includePending ? local : local.filter(s => s.status === 'published' && s.is_active);
+    update(mergeCatalog(visible, cloud));
   }
+  publish();
+  const requests = [loadCatalog(0), loadCatalog(1)].filter((p): p is Promise<void> => Boolean(p));
+  if (supabase) requests.push(cloudCatalog(includePending).then(rows => { cloud = rows; }));
+  await Promise.all(requests.map(request => request.then(publish).catch(err => {
+    console.warn('Catalog unavailable, retaining cached songs', err);
+  })));
+}
 
-  const { data, error } = await query;
-  if (error) {
-    console.warn('Supabase kwp_songs fallback to local:', error.message);
-    return {
-      songs: filteredLocal,
-      usingLocalFallback: true,
-    };
-  }
-
+function mergeCatalog(filteredLocal: Song[], data: Song[]): Song[] {
   const localAudioUrls = new Set(filteredLocal.map((s) => s.audio_url).filter(Boolean));
   const localTitles = new Set(filteredLocal.map((s) => s.title.trim().toLowerCase()));
-  const cloudSongs = ((data as Song[]) || []).filter((s) => {
+  const cloudSongs = data.filter((s) => {
     if (!isLegacySqlSeedDuplicate(s)) return true;
     const titleKey = s.title.trim().toLowerCase();
     return !localAudioUrls.has(s.audio_url) && !localTitles.has(titleKey);
@@ -100,7 +106,7 @@ export async function fetchSongs(includePending = false): Promise<{ songs: Song[
   const cloudIds = new Set(cloudSongs.map((s) => s.id));
   const uniqueLocal = filteredLocal.filter((s) => !cloudIds.has(s.id));
 
-  return { songs: [...cloudSongs, ...uniqueLocal], usingLocalFallback: false };
+  return [...cloudSongs, ...uniqueLocal];
 }
 
 export async function uploadSong(params: {
@@ -460,4 +466,30 @@ export async function adminResolveReport(reportId: string): Promise<void> {
   }
   const updated = getLocalReports().map((r) => (r.id === reportId ? { ...r, status: 'resolved' as const } : r));
   saveLocalReports(updated);
+}
+
+const lyricRequests = new Map<string, Promise<string>>();
+
+export function loadLyrics(id: string, inline?: string | null): Promise<string> {
+  if (inline !== undefined) return Promise.resolve(inline ?? '');
+  const existing = lyricRequests.get(id);
+  if (existing) return existing;
+  const request = (async () => {
+    if (id.startsWith('song-')) return readAsset<string>('lyrics/' + id);
+    if (supabase && isUuid(id)) {
+      const saved = await getOfflineRecord(id).catch(() => null);
+      if (saved?.lyrics !== undefined) return saved.lyrics;
+      const { data, error } = await supabase.from('kwp_songs').select('lyrics,status,is_active').eq('id', id).single();
+      if (error) throw error;
+      const text = (data.lyrics as string | null) ?? '';
+      if (saved && data.status === 'published' && data.is_active) {
+        await saveOfflineLyrics(id, text).catch(() => {});
+      }
+      return text;
+    }
+    return getLocalSongs().find(s => s.id === id)?.lyrics ?? '';
+  })();
+  lyricRequests.set(id, request);
+  request.finally(() => lyricRequests.delete(id)).catch(() => {});
+  return request;
 }

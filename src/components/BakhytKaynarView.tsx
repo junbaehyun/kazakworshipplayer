@@ -3,9 +3,9 @@ import { ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Pause, Play } from 'luc
 import {
   BAKHYT_KAYNAR_AUDIO_MAP,
   bakhytKaynarSongs,
-  type KaynarLyricLine,
-  type KaynarSong,
-} from '../data/bakhytKaynarSongs';
+} from 'virtual:catalog';
+import type { KaynarLyricLine, KaynarSong } from '../data/bakhytKaynarSongs';
+import { useSongText } from '../hooks/useSongText';
 import { parseChordedLine, shouldUseFlats, transposeKey } from '../lib/chords';
 import type { Language, Song } from '../types';
 
@@ -62,6 +62,7 @@ export function BakhytKaynarView({
   );
 
   const activeSong: KaynarSong | null = songIndex >= 0 ? bakhytKaynarSongs[songIndex] : null;
+  const text = useSongText(undefined, activeSong?.id);
   const prevSong = songIndex > 0 ? bakhytKaynarSongs[songIndex - 1] : null;
   const nextSong =
     songIndex >= 0 && songIndex < bakhytKaynarSongs.length - 1
@@ -172,7 +173,7 @@ export function BakhytKaynarView({
   }
 
   // 2. Worship Lyric Deck View (inspired by WorshipLyricDeck.js)
-  const sections = activeSong.sections || [];
+  const sections = text?.sections ?? [];
   const currentSection = sections[sectionIdx] || sections[0];
   const font = FONT_SCALES[fontLevel] || FONT_SCALES[1];
   const hasKoreanHymn = activeSong.hasKoreanHymn !== false;
